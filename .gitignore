@@ -1,0 +1,30 @@
+# Dependencies and production builds
+node_modules/
+/outputs/dist/
+
+# Local experiments, screenshots, and verification scripts
+/work/
+
+# Generated downloadable packages and standalone preview
+/outputs/portfolio-react.zip
+/outputs/Preview.html
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+
+# Logs and tool caches
+*.log
+.vite/
+coverage/
+
+# Editor and operating-system files
+.vs/
+*.suo
+*.user
+.DS_Store
+Thumbs.db
+Desktop.ini

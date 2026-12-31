@@ -55,7 +55,28 @@ h1, h2, p { margin: 0; }
   overflow: hidden;
   isolation: isolate;
 }
+.composition:not(.entering) {
+  background: #efebe6;
+  filter: url(#frame-lens);
+}
 .composition.entering { filter: url(#entrance-lens); }
+.breeze { display: contents; }
+.wind-leaf {
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  opacity: 0;
+  animation: breeze-arrive .8s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wind-leaf { animation: none; }
+}
+@keyframes breeze-arrive {
+  from { opacity: 0; }
+}
+@container (max-width: 950px) {
+  .wind-leaf:nth-of-type(3n) { display: none; }
+}
 .tilting .composition:not(.entering) {
   transition-duration: 310ms;
   transform: perspective(max(48cqw, 500px))

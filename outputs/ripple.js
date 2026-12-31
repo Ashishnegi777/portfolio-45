@@ -1,27 +1,84 @@
+import { previewWind, wind } from "./wind.js";
+
+const grid = 112;
+const stride = grid + 1;
+const lifetime = .86;
+
+// Each pointer segment pushes a broad strip across the portrait. The center
+// follows the gesture while the shoulders of the wave lag and spring back.
+function updateField(field, strokes, now, gust, reduced) {
+  field.fill(0);
+  const t = now / 1000;
+  if (gust) {
+    for (let j=0; j<grid*.35; j++) for (let i=0; i<=grid; i++) {
+      const u=i/grid, v=j/grid, k=3*(j*stride+i);
+      const edge=Math.min(1,Math.max(0,(Math.abs(u-.5)-.15)*22));
+      const weight=Math.max(0,Math.min(1,(.19+.154*edge-v)*8,(.28-Math.abs(u-.5))*20));
+      const force=weight*weight*gust/3200;
+      const wave=5*t+24*u+9*v;
+      field[k]=force*(29+10*Math.sin(wave)+6*Math.sin(2*wave+12*v));
+      field[k+1]=force*(8-8*Math.cos(wave)-4*Math.cos(3*wave));
+    }
+  }
+  for (const {x, y, dx, dy, time} of strokes) {
+    const age = Math.max(0, (now-time)/1000);
+    const response = Math.sin(10*age) * Math.exp(-5.8*age);
+    const pull = (reduced ? .16 : .68) * response;
+    const blur = Math.hypot(dx, dy*.55) * Math.abs(pull);
+    const radius = .175 + .055 * age;
+    const center = y + dy * response;
+    for (let j=Math.max(0,Math.floor((center-radius)*grid)); j<=Math.min(grid,(center+radius)*grid); j++) {
+      const v = (j/grid-center)/radius;
+      const band = Math.max(0, 1-v*v) ** 3;
+      for (let i=0; i<=grid; i++) {
+        const u = i/grid - x;
+        const weight = band/(1+9*u*u);
+        const k = 3*(j*stride+i);
+        field[k] -= dx*pull*weight;
+        field[k+1] -= (dy*.44 + dx*u*v*.78)*pull*weight;
+        field[k+2] += blur*weight;
+      }
+    }
+  }
+  // Smoothly limit overlapping swipes so fast reversals never tear the face.
+  if (strokes.length) for (let k=0; k<field.length; k+=3) {
+    field[k] /= Math.sqrt(1 + (field[k]/.058)**2);
+    field[k+1] /= Math.sqrt(1 + (field[k+1]/.047)**2);
+    field[k+2] = .064 * Math.tanh(field[k+2]/.115);
+  }
+}
+
 const vertex = `
 attribute vec2 position;
-varying vec2 uv;
+varying vec2 vUv;
 void main() {
-  uv = vec2(position.x, -position.y) * .5 + .5;
+  vUv = vec2(position.x, -position.y) * .5 + .5;
   gl_Position = vec4(position, 0., 1.);
 }`;
 
 const fragment = `
 precision highp float;
-varying vec2 uv;
+varying vec2 vUv;
 uniform sampler2D portrait;
 uniform sampler2D flow;
 void main() {
-  vec2 pull = (texture2D(flow, uv).rg * 255. - 128.) / 3200.;
-  vec2 source = uv - pull;
-  vec4 pixel = texture2D(portrait, source);
-  vec2 fringe = pull * (.22 / (1. + 22. * length(pull)));
-  pixel.r = texture2D(portrait, source - fringe).r;
-  pixel.b = texture2D(portrait, source + fringe).b;
-  gl_FragColor = vec4(pixel.rgb * pixel.a, pixel.a);
+  vec3 sampleFlow = texture2D(flow,(vUv * ${grid}. + .5)/${stride}.).rgb * 255.;
+  vec2 offset = (sampleFlow.rg - 128.) / vec2(2100., 2450.);
+  vec2 uv = vUv + offset;
+  float blur = sampleFlow.b / 3300.;
+  vec4 color = texture2D(portrait, uv);
+  if (blur > .0004) {
+    vec2 stretch = vec2(blur, offset.y * .42);
+    for (int i=1; i<=6; i++) {
+      float d = float(i) / 7.;
+      vec2 stepUV = stretch * d;
+      color += (texture2D(portrait,uv-stepUV) + texture2D(portrait,uv+stepUV)) * (1.-d);
+    }
+    color /= 7.;
+  }
+  gl_FragColor = color;
 }`;
 
-const side = 96;
 function gpu(photo, canvas) {
   canvas.hidden = true;
   const gl = canvas.getContext("webgl", { antialias: false, alpha: true });
@@ -49,19 +106,29 @@ function gpu(photo, canvas) {
   for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
     gl.texParameteri(gl.TEXTURE_2D, axis, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,photo);
+  gl.uniform1i(gl.getUniformLocation(program, "portrait"), 0);
   const flow = gl.createTexture();
+  const bytes = new Uint8Array(stride*stride*4);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, flow);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.uniform1i(gl.getUniformLocation(program,"flow"),1);
+  for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+    gl.texParameteri(gl.TEXTURE_2D, axis, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(gl.getUniformLocation(program, "flow"), 1);
   return {
-    resize(size) { gl.viewport(0,0,size,size); },
-    paint(map) {
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,side,side,0,gl.RGBA,gl.UNSIGNED_BYTE,map);
-      gl.drawArrays(gl.TRIANGLES,0,3);
+    paint(field) {
+      for (let i=0, k=0; i<bytes.length; i+=4, k+=3) {
+        bytes[i] = 128 + Math.round(2100*field[k]);
+        bytes[i+1] = 128 + Math.round(2450*field[k+1]);
+        bytes[i+2] = Math.round(3300*field[k+2]);
+        bytes[i+3] = 255;
+      }
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,stride,stride,0,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
     dispose() {
       gl.deleteTexture(flow);
@@ -72,236 +139,148 @@ function gpu(photo, canvas) {
   };
 }
 
-// The embedded browser may lack WebGL. Use the same displacement field
-// and interpolate the original pixels, including the cutout's alpha.
-function software(photo,canvas) {
-  const ctx=canvas.getContext("2d");
-  let input,output;
-  function sample(index, fraction, channel) {
-    return input[index+channel]*(1-fraction)+input[index+4+channel]*fraction;
+// Canvas uses the same field and fewer blur samples on devices without WebGL.
+function software(photo, canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  let size, source, result;
+  function sample(x,y,c) {
+    x=Math.min(size-1.001,Math.max(0,x));
+    y=Math.min(size-1.001,Math.max(0,y));
+    const p=4*(Math.floor(y)*size+Math.floor(x))+c, q=p+4*size;
+    const rx=x%1, ry=y%1;
+    return (source[p]*(1-rx)+source[p+4]*rx)*(1-ry)
+      +(source[q]*(1-rx)+source[q+4]*rx)*ry;
   }
   return {
-    resize(size) {
-      ctx.drawImage(photo,0,0,size,size);
-      input=ctx.getImageData(0,0,size,size).data;
-      output=ctx.createImageData(size,size);
-    },
-    paint(map) {
-      const size=canvas.width, out=output.data;
-      out.set(input);
-      const pitch=size/side;
-      for(let j=0;j<side-1;j++) for(let i=0;i<side-1;i++) {
-        const a=4*(j*side+i), b=a+4*side;
-        if(!map[a+2]&&!map[a+6]&&!map[b+2]&&!map[b+6]) continue;
-        for(let y=Math.ceil((j+.5)*pitch-.5);y<(j+1.5)*pitch-.5;y++) {
-          const v=(y+.5)/pitch-j-.5;
-          const left=map[a]*(1-v)+map[b]*v-128;
-          const right=map[a+4]*(1-v)+map[b+4]*v-128;
-          const top=map[a+1]*(1-v)+map[b+1]*v-128;
-          const bottom=map[a+5]*(1-v)+map[b+5]*v-128;
-          for(let x=Math.ceil((i+.5)*pitch-.5);x<(i+1.5)*pitch-.5;x++) {
-            const u=(x+.5)/pitch-i-.5;
-            const dx=(left+(right-left)*u)*size/3200;
-            const dy=(top+(bottom-top)*u)*size/3200;
-            const k=4*(y*size+x);
-            const fringe=.22/(1+22*Math.sqrt(dx*dx+dy*dy)/size);
-            for(let c=0;c<4;c++) {
-              const gain=c===0 ? 1+fringe : c===2 ? 1-fringe : 1;
-              const sx=Math.max(0,Math.min(size-1.001,x-dx*gain));
-              const sy=Math.max(0,Math.min(size-1.001,y-dy*gain));
-              const index=4*(Math.floor(sy)*size+Math.floor(sx));
-              const fx=sx%1, fy=sy%1;
-              out[k+c]=sample(index,fx,c)*(1-fy)+sample(index+size*4,fx,c)*fy;
+    paint(field, active) {
+      if (size !== canvas.width) {
+        size=canvas.width;
+        ctx.drawImage(photo,0,0,size,size);
+        source=ctx.getImageData(0,0,size,size).data;
+        result=ctx.createImageData(size,size);
+      }
+      const out=result.data;
+      out.set(source);
+      const rows=active ? size : Math.ceil(.36*size);
+      for (let y=0;y<rows;y++) {
+        const v=y*grid/size, fy=v%1;
+        for (let x=0;x<size;x++) {
+          const u=x*grid/size, fx=u%1;
+          const a=3*(Math.floor(v)*stride+Math.floor(u)), b=a+stride*3;
+          const read=c=>(field[a+c]*(1-fx)+field[a+c+3]*fx)*(1-fy)
+            +(field[b+c]*(1-fx)+field[b+c+3]*fx)*fy;
+          const dx=read(0)*size, dy=read(1)*size, blur=read(2)*size;
+          if (!dx && !dy && !blur) continue;
+          const sx=x+dx, sy=y+dy, k=4*(y*size+x);
+          for(let c=0;c<4;c++) {
+            let color=sample(sx,sy,c);
+            if (blur>.4) {
+              for(let tap=1;tap<=3;tap++) {
+                const f=tap/4;
+                color+=(1-f)*(sample(sx-blur*f,sy-dy*.42*f,c)+sample(sx+blur*f,sy+dy*.42*f,c));
+              }
+              color/=4;
             }
+            out[k+c]=color;
           }
         }
       }
-      ctx.putImageData(output,0,0);
+      ctx.putImageData(result,0,0);
     },
     dispose() {}
   };
 }
 
-// Each short piece of the stroke pulls the photo along its tangent.
-// A damped spring gives the pull a delayed peak and a small recoil.
-function displacement(strokes,now,map,field,drift,reduced) {
-  field.fill(0);
-  drift.fill(0);
-  for(const stroke of strokes) {
-    const {x,y,dx,dy,time}=stroke;
-    const t=reduced ? .13 : (now-time-48)/1000;
-    if(t<=0) continue;
-    const impulse=Math.sin(12*t)*Math.exp(-6*t)*.63;
-    // Pieces keep moving briefly after the continuous surface springs back.
-    const age = Math.min(1,t/.72);
-    const travel = (reduced ? 11 : 4.7)*age*(1-age)**2.5;
-    const radius=.132+Math.min(.045,Math.hypot(dx,dy)*.6);
-    const cx=x-dx*.45, cy=y-dy*.45;
-    const range=radius*1.5;
-    for(let j=Math.max(0,Math.floor((cy-range)*side));j<Math.min(side,(cy+range)*side);j++){
-      const v=(j+.5)/side;
-      const band=.012*Math.sin(v*73+t*5)+.006*Math.cos(v*146-t*7);
-      for(let i=Math.max(0,Math.floor((cx-range)*side));i<Math.min(side,(cx+range)*side);i++){
-        const u=(i+.5)/side;
-        const px=(u-cx+band)*.92, py=(v-cy+.012*Math.sin(u*55-t*4))*1.1;
-        const d=(px*px+py*py)/(radius*radius);
-        if(d>=1) continue;
-        const w=impulse*(1-d)**2*(1+.10*Math.sin(v*163+t*9));
-        const k=2*(j*side+i);
-        field[k]+=dx*w;
-        field[k+1]+=dy*w;
-        const push = travel*(1-d)**1.6;
-        drift[k]+=dx*push;
-        drift[k+1]+=dy*push;
-      }
-    }
-  }
-  for(let k=0;k<side*side;k++) {
-    const x=field[k*2], y=field[k*2+1];
-    const scale=3200/Math.sqrt(1+(x*x+y*y)/.0011);
-    const a=Math.round(x*scale), b=Math.round(y*scale);
-    map[4*k]=128+a;
-    map[4*k+1]=128+b;
-    map[4*k+2]=a||b?255:0;
-  }
-}
+export function attachWave(photo, canvas) {
+  const stage = photo.closest(".composition");
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const field = new Float32Array(stride * stride * 3);
+  const strokes = [];
+  let renderer, frame, previous, lastPaint = 0;
+  canvas.hidden = true;
 
-// A piece keeps its original color and its own trajectory throughout the
-// stroke. Sampling once prevents the fragments from flickering as they move.
-function pixelPieces(photo,canvas) {
-  const ctx = canvas.getContext("2d");
-  const tile = document.createElement("canvas");
-  tile.width = tile.height = side;
-  const source = tile.getContext("2d");
-  source.drawImage(photo,0,0,side,side);
-  const pixels = source.getImageData(0,0,side,side).data;
-  const pieces = [];
-  let seed = 173;
-  function random() {
-    seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
-    return seed/4294967296;
-  }
-  for (let i=0; i<side*side; i++) {
-    if (pixels[i*4+3]<100 || random()>.46) continue;
-    const speed = .25+random()**2*1.2;
-    pieces.push({
-      i, x:i%side, y:Math.floor(i/side),
-      speed, scatter:(random()-.5)*.64,
-      scale:.46+random()*.61, threshold:.001+random()*.009,
-      width:random()<.16 && i%side<side-1 ? 2 : 1,
-    });
-  }
-  return function paint(drift) {
-    const size=canvas.width, pitch=size/side;
-    ctx.clearRect(0,0,size,size);
-    ctx.imageSmoothingEnabled=false;
-    for (const {i,x,y,speed,scatter,scale,threshold,width} of pieces) {
-      const dx=drift[2*i], dy=drift[2*i+1];
-      const distance=Math.hypot(dx,dy);
-      if(distance<=threshold) continue;
-      const amount=Math.min(1,(distance-threshold)/.019);
-      const gain=size/Math.sqrt(1+(distance/.062)**2);
-      const tx=gain*(dx*speed-dy*scatter);
-      const ty=gain*(dy*speed+dx*scatter);
-      const edge=Math.max(1,Math.round(pitch*scale*(.6+.4*amount)));
-      const left=Math.round((x+.5)*pitch+tx-edge*.5);
-      const top=Math.round((y+.5)*pitch+ty-edge*.5);
-      // Separate the two color edges as a fragment accelerates outwards.
-      const split = Math.min(edge*.32, Math.abs(tx)*.11 + Math.abs(ty)*.07);
-      ctx.globalAlpha = amount*(.15 + .36*scale);
-      ctx.fillStyle = "#ff3458";
-      ctx.fillRect(left-split,top,split,edge);
-      ctx.fillStyle = "#00c6e0";
-      ctx.fillRect(left+edge*width,top,split,edge);
-      ctx.globalAlpha=amount*.94;
-      ctx.drawImage(tile,x,y,width,1,left,top,edge*width,edge);
-    }
-  };
-}
-
-export function attachRipple(photo,canvas,pieces) {
-  const strokes=[];
-  const map=new Uint8Array(side*side*4);
-  const field=new Float32Array(side*side*2);
-  const drift=new Float32Array(side*side*2);
-  const reduced=matchMedia("(prefers-reduced-motion: reduce)");
-  let renderer,paintPieces,prev,frame=0;
-  let headingX=0, headingY=0;
-  pieces.hidden=true;
-  canvas.hidden=true;
   function restore() {
-    pieces.hidden=true;
-    canvas.hidden=true;
-    photo.style.opacity="";
+    canvas.hidden = true;
+    photo.style.opacity = "";
   }
-  function animate(now) {
-    frame=0;
-    while(strokes.length && now-strokes[0].time>830) strokes.shift();
-    if(!strokes.length) return restore();
-    displacement(strokes,now,map,field,drift,reduced.matches);
-    renderer.paint(map);
-    paintPieces(drift);
-    pieces.hidden=false;
-    canvas.hidden=false;
-    photo.style.opacity="0";
-    if(!reduced.matches) frame=requestAnimationFrame(animate);
+  function schedule() {
+    if (!frame && !document.hidden && photo.complete && photo.naturalWidth)
+      frame = requestAnimationFrame(render);
+  }
+  function render(now) {
+    frame = 0;
+    const breeze = previewWind || !motion.matches;
+    while (strokes.length && now-strokes[0].time > lifetime*1000) strokes.shift();
+    const idle = strokes.length === 0;
+    if (idle && !breeze) return restore();
+    if (stage.classList.contains("entering") || document.body.classList.contains("changing-page")
+      || (idle && now - lastPaint < 32)) return schedule();
+    if (!renderer) {
+      try {
+        renderer = gpu(photo, canvas) || software(photo, canvas);
+      } catch (error) {
+        console.warn("Portrait shader unavailable", error);
+        restore();
+        return;
+      }
+      if (!renderer) return restore();
+    }
+    const size = Math.min(photo.naturalWidth, Math.round(photo.clientWidth * Math.min(2, devicePixelRatio)));
+    if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size;
+    lastPaint = now;
+    updateField(field, strokes, now, breeze ? wind(now/1000) : 0, !breeze);
+    renderer.paint(field, !idle);
+    canvas.hidden = false;
+    photo.style.opacity = "0";
+    schedule();
   }
   function move(event) {
-    if(!photo.naturalWidth) return;
-    const box=photo.getBoundingClientRect();
-    const x=(event.clientX-box.left)/box.width, y=(event.clientY-box.top)/box.height;
-    const time=performance.now();
-    const last=prev;
-    prev={x,y,time};
-    if(!last) return;
-    const dx=x-last.x, dy=y-last.y;
-    if(!dx&&!dy) return;
-    if(!renderer) {
-      renderer=gpu(photo,canvas)||software(photo,canvas);
-      paintPieces=pixelPieces(photo,pieces);
-    }
-    const size=Math.min(1254,Math.round(box.width*devicePixelRatio));
-    if(canvas.width!==size||canvas.height!==size) {
-      canvas.width=canvas.height=size;
-      pieces.width=pieces.height=size;
-      renderer.resize(size);
-    }
-    const length=Math.hypot(dx,dy);
-    if(reduced.matches) {
-      // Direct manipulation only: retain a small pull even for one-pixel
-      // pointer events. No autonomous animation or recoil between events.
-      const mix=1-Math.exp(-length/.025);
-      headingX += mix*(dx/length-headingX);
-      headingY += mix*(dy/length-headingY);
-      strokes.length=0;
-      strokes.push({x,y,dx:headingX*.018,dy:headingY*.018,time});
-      for(let i=1;i<=3;i++) {
-        strokes.push({x:x-headingX*i*.033,y:y-headingY*i*.033,
-          dx:headingX*.013,dy:headingY*.013,time});
-      }
-    } else {
-      const count=Math.min(24,Math.ceil(length/.035));
-      for(let i=1;i<=count;i++) {
-        strokes.push({x:last.x+dx*i/count,y:last.y+dy*i/count,
-          dx:dx/count,dy:dy/count,time});
+    const x = event.offsetX / photo.clientWidth;
+    const y = event.offsetY / photo.clientHeight;
+    const time = performance.now();
+    if (previous) {
+      const dx=x-previous.x, dy=y-previous.y;
+      if (Math.hypot(dx,dy) > .0001) {
+        strokes.push({x:x-dx*.5,y:y-dy*.5,dx,dy,time});
+        if (strokes.length>96) strokes.shift();
+        schedule();
       }
     }
-    if(strokes.length>160) strokes.splice(0,strokes.length-160);
-    if(!frame) frame=requestAnimationFrame(animate);
+    previous={x,y};
   }
   function leave() {
-    prev=null;
-    headingX=headingY=0;
-    if(reduced.matches) { strokes.length=0; restore(); }
+    previous=null;
   }
-  photo.addEventListener("pointerenter",move);
-  photo.addEventListener("pointermove",move);
-  photo.addEventListener("pointerleave",leave);
-  return ()=>{
+  function visibility() {
+    if (document.hidden) {
+      previous=null;
+      strokes.length=0;
+      cancelAnimationFrame(frame);
+      frame = 0;
+    } else schedule();
+  }
+  function lost(event) {
+    event.preventDefault();
     cancelAnimationFrame(frame);
-    photo.removeEventListener("pointerenter",move);
-    photo.removeEventListener("pointermove",move);
-    photo.removeEventListener("pointerleave",leave);
+    frame = 0;
+    renderer = null;
+    restore();
+  }
+  const events = {pointerenter:move, pointermove:move, pointerleave:leave, pointercancel:leave, load:schedule};
+  for (const [name,fn] of Object.entries(events)) photo.addEventListener(name,fn);
+  motion.addEventListener("change", schedule);
+  document.addEventListener("visibilitychange", visibility);
+  canvas.addEventListener("webglcontextlost", lost);
+  canvas.addEventListener("webglcontextrestored", schedule);
+  schedule();
+  return () => {
+    cancelAnimationFrame(frame);
+    for (const [name,fn] of Object.entries(events)) photo.removeEventListener(name,fn);
+    motion.removeEventListener("change", schedule);
+    document.removeEventListener("visibilitychange", visibility);
+    canvas.removeEventListener("webglcontextlost", lost);
+    canvas.removeEventListener("webglcontextrestored", schedule);
     renderer?.dispose();
     restore();
   };

@@ -1,8 +1,10 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { attachRipple } from "./ripple.js";
+import { attachWave } from "./ripple.js";
+import Breeze from "./Breeze.jsx";
 import FilmGrain from "./FilmGrain.jsx";
 import HeroEntrance from "./HeroEntrance.jsx";
+import FrameLens from "./FrameLens.jsx";
 import portrait from "./portrait.png";
 import "./style.css";
 import Work from "./Work.jsx";
@@ -53,14 +55,12 @@ function CornerPixels() {
 function Portrait() {
   const photo = React.useRef(null);
   const layer = React.useRef(null);
-  const pieces = React.useRef(null);
-  React.useEffect(() => attachRipple(photo.current, layer.current, pieces.current), []);
+  React.useEffect(() => attachWave(photo.current, layer.current), []);
 
   return (
     <div className="portrait">
       <img ref={photo} src={portrait} alt="" fetchPriority="high" />
       <canvas ref={layer} aria-hidden="true" />
-      <canvas ref={pieces} aria-hidden="true" />
       <CornerPixels />
     </div>
   );
@@ -98,8 +98,10 @@ export function PortfolioHero({ destinations = links, intro = true }) {
   }, []);
   return (
     <div className="hero" ref={hero}>
+      <FrameLens />
       {intro && <HeroEntrance />}
       <div className="composition">
+        <Breeze />
         <nav aria-label="Portfolio">
           {Object.entries(destinations).map(([label, href]) => (
             <a key={label} href={href}>{label}</a>

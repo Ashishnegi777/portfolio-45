@@ -153,10 +153,7 @@ export default function HeroEntrance({ intro }) {
   useLayoutEffect(() => {
     const lens = svg.current;
     const stage = lens.parentElement.querySelector(".composition");
-    const motion = matchMedia("(prefers-reduced-motion: reduce)");
-    const params = new URLSearchParams(location.search);
-    const preview = params.get("motion") === "on" || params.get("intro") === "play";
-    const reduced = motion.matches && !preview;
+    const reduced = new URLSearchParams(location.search).get("intro") === "reduced";
     const wall = stage.querySelector(".window-shadow");
     const expose = ambientLens(lens.parentElement);
     const face = stage.querySelector(".portrait-light");
@@ -182,7 +179,6 @@ export default function HeroEntrance({ intro }) {
       lightFace = undefined;
       shade = undefined;
       stage.style.removeProperty("visibility");
-      motion.removeEventListener("change", finish);
       document.removeEventListener("visibilitychange", playback);
     };
     function skip(event) {
@@ -225,14 +221,11 @@ export default function HeroEntrance({ intro }) {
       if (!bend) stage.classList.remove("entering");
     }
     let timeout;
-    if (!preview) motion.addEventListener("change", finish);
     if (!intro) {
-      if (!reduced) {
-        elapsed = lightDuration;
-        shade = windowLight(wall, expose);
-        document.addEventListener("visibilitychange", playback);
-        playback();
-      }
+      elapsed = lightDuration;
+      shade = windowLight(wall, expose);
+      document.addEventListener("visibilitychange", playback);
+      playback();
       return finish;
     }
     window.addEventListener("keydown", skip);
@@ -258,10 +251,9 @@ export default function HeroEntrance({ intro }) {
       clearTimeout(timeout);
       loading.abort();
       stage.classList.add("entering");
-      if (!reduced) {
-        shade = windowLight(wall, expose);
-        lightFace = portraitLight(face, photo);
-      }
+      // Keep lighting independent of the camera zoom and warp preferences.
+      shade = windowLight(wall, expose);
+      lightFace = portraitLight(face, photo);
       for (const [selector, delay, duration, stagger = 0] of sequence) {
         stage.querySelectorAll(selector).forEach((node, i) => {
           const portrait = selector === ".portrait";

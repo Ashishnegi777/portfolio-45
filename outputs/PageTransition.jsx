@@ -1,11 +1,13 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { Lens, lensMap } from "./HeroEntrance.jsx";
+import { flushSync, preload } from "react-dom";
 import { workImages } from "./Work.jsx";
-import profilePhoto from "./about/photo.png";
-import portrait from "./portrait.png";
+import profilePhoto from "./about/photo.webp";
+import portrait from "./portrait.webp";
 
 const images = { work: workImages, profile: [profilePhoto], home: [portrait] };
+
+// Start the current route's image before mounting the canvas effects.
+preload(images[route(location).page][0], { as: "image", fetchPriority: "high" });
 
 function route(url) {
   const { hash, pathname } = url;
@@ -16,7 +18,7 @@ function route(url) {
 
 export default function PageTransition({ Page }) {
   const [current, setCurrent] = useState(() => ({ ...route(location), intro: true }));
-  const lens = useRef(null);
+  const flash = useRef(null);
   const stage = useRef(null);
 
   useLayoutEffect(() => {
@@ -24,18 +26,14 @@ export default function PageTransition({ Page }) {
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const params = new URLSearchParams(location.search);
     const preview = params.get("motion") === "on" || params.get("intro") === "play" || params.get("tilt") === "on";
-    const svg = lens.current;
-    const map = svg.querySelector("feImage");
-    const warp = svg.querySelector("feDisplacementMap");
-    const split = svg.querySelector("feOffset");
-    const mix = svg.querySelector("feComposite");
-    const paper = svg.querySelector("feFlood");
+    const glow = flash.current;
+    const white = glow.firstElementChild;
     let shown = route(location);
     let frame;
 
     function reset() {
       cancelAnimationFrame(frame);
-      container.removeAttribute("style");
+      glow.style.opacity = 0;
       container.inert = false;
       document.body.classList.remove("changing-page");
     }
@@ -55,7 +53,7 @@ export default function PageTransition({ Page }) {
         container.inert = false;
         container.focus({ preventScroll: true });
       }
-      if (document.hidden) return commit();
+      if (document.hidden || (motion.matches && !preview)) return commit();
       let ready = false;
       const decoding = images[next.page].map(src => {
         const image = new Image();
@@ -64,55 +62,32 @@ export default function PageTransition({ Page }) {
       });
       Promise.allSettled(decoding).then(() => { ready = true; });
       const deadline = performance.now() + 900;
-      const subtle = motion.matches && !preview;
-      if (!subtle && !map.hasAttribute("href")) map.setAttribute("href", lensMap());
-      const direction = next.page === "home" ? -1 : 1;
-      const width = Math.min(1600, container.clientWidth);
       let incoming = false;
       let previous, elapsed = 0;
       document.body.classList.add("changing-page");
       container.inert = true;
-      container.style.willChange = "transform, opacity";
-      if (!subtle) container.style.filter = "url(#page-lens)";
-      container.style.transformOrigin = "50% " + (scrollY + innerHeight / 2) + "px";
-      const backdrop = () => paper.setAttribute("flood-color",
-        container.querySelector(".night") ? "#181818" : shown.page === "profile" ? "#fbf8f0" : "#efebe6");
-      backdrop();
-
-      // Give each half a fresh clock so mounting the new page can't consume
-      // the reveal. Limit frame jumps on slow devices and cold image loads.
+      // A soft pool of light leads the white exposure. The outgoing and
+      // incoming pages stay still and swap only when fully covered.
       function draw(now) {
-        const duration = subtle ? 130 : incoming ? 550 : 340;
-        if (!incoming && !ready && performance.now() < deadline && elapsed >= duration * .6) {
-          previous = now;
-          frame = requestAnimationFrame(draw);
-          return;
-        }
+        const duration = incoming ? 760 : 460;
         elapsed += Math.min(50, now - (previous ?? now));
         previous = now;
-        if (elapsed >= duration) {
+        const progress = Math.min(1, elapsed / duration);
+        const t = incoming ? 1 - progress : progress;
+        const intensity = t*t*(3 - 2*t);
+        glow.style.opacity = intensity;
+        white.style.opacity = intensity * intensity;
+
+        if (progress === 1) {
           if (incoming) return reset();
-          container.style.opacity = 0;
-          // The reel measures its cards during mount in unscaled CSS pixels.
-          container.style.transform = "none";
-          commit();
-          incoming = true;
-          elapsed = 0;
-          previous = undefined;
-          container.style.transformOrigin = "50% 50vh";
-          backdrop();
+          if (ready || now >= deadline) {
+            commit();
+            incoming = true;
+            elapsed = 0;
+            previous = undefined;
+          }
         }
-        const phase = incoming ? 1 - elapsed / duration : elapsed / duration;
-        const amount = phase * phase * (2 - phase);
-        container.style.opacity = 1 - phase ** 2;
         frame = requestAnimationFrame(draw);
-        if (subtle) return;
-        const depth = direction * (incoming ? -1 : 1);
-        container.style.transform = "scale(" + (1 + depth * .19 * amount) + ")";
-        warp.setAttribute("scale", width * .095 * depth * amount);
-        split.setAttribute("dx", width * .009 * depth * phase);
-        mix.setAttribute("k2", .75 * phase);
-        mix.setAttribute("k3", 1 - .75 * phase);
       }
       frame = requestAnimationFrame(draw);
     }
@@ -143,9 +118,9 @@ export default function PageTransition({ Page }) {
   }, []);
 
   return <>
-    <Lens svg={lens} id="page-lens" />
     <div ref={stage} className="page-stage" tabIndex={-1}>
       <Page {...current} />
     </div>
+    <div ref={flash} className="page-flash" aria-hidden="true"><div /></div>
   </>;
 }

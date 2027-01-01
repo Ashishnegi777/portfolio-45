@@ -2,6 +2,7 @@ import { previewWind, wind } from "./wind.js";
 
 const grid = 112;
 const stride = grid + 1;
+const windRows = Math.ceil(grid * .35);
 const lifetime = .86;
 
 // Each pointer segment pushes a broad strip across the portrait. The center
@@ -10,10 +11,11 @@ function updateField(field, strokes, now, gust, reduced) {
   field.fill(0);
   const t = now / 1000;
   if (gust) {
-    for (let j=0; j<grid*.35; j++) for (let i=0; i<=grid; i++) {
+    for (let j=0; j<windRows; j++) for (let i=0; i<=grid; i++) {
       const u=i/grid, v=j/grid, k=3*(j*stride+i);
       const edge=Math.min(1,Math.max(0,(Math.abs(u-.5)-.15)*22));
       const weight=Math.max(0,Math.min(1,(.19+.154*edge-v)*8,(.28-Math.abs(u-.5))*20));
+      if (!weight) continue;
       const force=weight*weight*gust/3200;
       const wave=5*t+24*u+9*v;
       field[k]=force*(29+10*Math.sin(wave)+6*Math.sin(2*wave+12*v));
@@ -44,7 +46,7 @@ function updateField(field, strokes, now, gust, reduced) {
   if (strokes.length) for (let k=0; k<field.length; k+=3) {
     field[k] /= Math.sqrt(1 + (field[k]/.058)**2);
     field[k+1] /= Math.sqrt(1 + (field[k+1]/.047)**2);
-    field[k+2] = .064 * Math.tanh(field[k+2]/.115);
+    if (field[k+2]) field[k+2] = .064 * Math.tanh(field[k+2]/.115);
   }
 }
 
@@ -79,9 +81,16 @@ void main() {
   gl_FragColor = color;
 }`;
 
+// Resample once per display size, before applying the animated displacement.
+function drawPortrait(ctx, photo, size) {
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(photo, 0, 0, size, size);
+}
+
 function gpu(photo, canvas) {
   canvas.hidden = true;
-  const gl = canvas.getContext("webgl", { antialias: false, alpha: true });
+  const gl = canvas.getContext("webgl", { antialias: false, alpha: true, depth: false });
   if (!gl) return;
   const program = gl.createProgram();
   for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
@@ -107,10 +116,10 @@ function gpu(photo, canvas) {
     gl.texParameteri(gl.TEXTURE_2D, axis, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,photo);
   gl.uniform1i(gl.getUniformLocation(program, "portrait"), 0);
   const flow = gl.createTexture();
   const bytes = new Uint8Array(stride*stride*4);
+  const hair = bytes.subarray(0, stride*windRows*4);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, flow);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -118,16 +127,33 @@ function gpu(photo, canvas) {
   for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
     gl.texParameteri(gl.TEXTURE_2D, axis, gl.CLAMP_TO_EDGE);
   gl.uniform1i(gl.getUniformLocation(program, "flow"), 1);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,stride,stride,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  let textureSize, wasActive = true;
   return {
-    paint(field) {
-      for (let i=0, k=0; i<bytes.length; i+=4, k+=3) {
+    paint(field, active) {
+      if (textureSize !== canvas.width) {
+        textureSize = canvas.width;
+        const scaled = document.createElement("canvas");
+        scaled.width = scaled.height = textureSize;
+        drawPortrait(scaled.getContext("2d"), photo, textureSize);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,scaled);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+      // Clear the final swipe once, then upload only the rows touched by wind.
+      const full = active || wasActive;
+      wasActive = active;
+      const upload = full ? bytes : hair;
+      for (let i=0, k=0; i<upload.length; i+=4, k+=3) {
         bytes[i] = 128 + Math.round(2100*field[k]);
         bytes[i+1] = 128 + Math.round(2450*field[k+1]);
         bytes[i+2] = Math.round(3300*field[k+2]);
         bytes[i+3] = 255;
       }
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,stride,stride,0,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,stride,full ? stride : windRows,gl.RGBA,gl.UNSIGNED_BYTE,upload);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
     dispose() {
@@ -143,7 +169,12 @@ function gpu(photo, canvas) {
 function software(photo, canvas) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  let size, source, result;
+  let size, source, result, hair, wasActive;
+  function read(field, k, fx, fy) {
+    const b=k+stride*3;
+    return (field[k]*(1-fx)+field[k+3]*fx)*(1-fy)
+      +(field[b]*(1-fx)+field[b+3]*fx)*fy;
+  }
   function sample(x,y,c) {
     x=Math.min(size-1.001,Math.max(0,x));
     y=Math.min(size-1.001,Math.max(0,y));
@@ -156,21 +187,27 @@ function software(photo, canvas) {
     paint(field, active) {
       if (size !== canvas.width) {
         size=canvas.width;
-        ctx.drawImage(photo,0,0,size,size);
+        drawPortrait(ctx, photo, size);
         source=ctx.getImageData(0,0,size,size).data;
         result=ctx.createImageData(size,size);
+        hair=source.subarray(0,4*size*Math.ceil(size*windRows/grid));
+        wasActive=true;
       }
       const out=result.data;
-      out.set(source);
-      const rows=active ? size : Math.ceil(.36*size);
+      const dirty=active || wasActive ? source : hair;
+      wasActive=active;
+      out.set(dirty);
+      const rows=active ? size : hair.length/(4*size);
+      // Include a grid cell either side for bilinear interpolation.
+      const left=active ? 0 : Math.floor(size*(.22-1/grid));
+      const right=active ? size : Math.ceil(size*(.78+1/grid));
       for (let y=0;y<rows;y++) {
         const v=y*grid/size, fy=v%1;
-        for (let x=0;x<size;x++) {
+        for (let x=left;x<right;x++) {
           const u=x*grid/size, fx=u%1;
-          const a=3*(Math.floor(v)*stride+Math.floor(u)), b=a+stride*3;
-          const read=c=>(field[a+c]*(1-fx)+field[a+c+3]*fx)*(1-fy)
-            +(field[b+c]*(1-fx)+field[b+c+3]*fx)*fy;
-          const dx=read(0)*size, dy=read(1)*size, blur=read(2)*size;
+          const a=3*(Math.floor(v)*stride+Math.floor(u));
+          const dx=read(field,a,fx,fy)*size, dy=read(field,a+1,fx,fy)*size;
+          const blur=active ? read(field,a+2,fx,fy)*size : 0;
           if (!dx && !dy && !blur) continue;
           const sx=x+dx, sy=y+dy, k=4*(y*size+x);
           for(let c=0;c<4;c++) {
@@ -186,7 +223,7 @@ function software(photo, canvas) {
           }
         }
       }
-      ctx.putImageData(result,0,0);
+      ctx.putImageData(result,0,0,0,0,size,dirty.length/(4*size));
     },
     dispose() {}
   };
@@ -198,6 +235,9 @@ export function attachWave(photo, canvas) {
   const field = new Float32Array(stride * stride * 3);
   const strokes = [];
   let renderer, frame, previous, lastPaint = 0;
+  let width = photo.clientWidth;
+  const observer = new ResizeObserver(() => { width = photo.clientWidth; });
+  observer.observe(photo);
   canvas.hidden = true;
 
   function restore() {
@@ -226,7 +266,8 @@ export function attachWave(photo, canvas) {
       }
       if (!renderer) return restore();
     }
-    const size = Math.min(photo.naturalWidth, Math.round(photo.clientWidth * Math.min(2, devicePixelRatio)));
+    // Match physical pixels on Retina displays and 3x phones while bounding GPU memory.
+    const size = Math.min(2560, Math.max(1, Math.round(width * devicePixelRatio)));
     if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size;
     lastPaint = now;
     updateField(field, strokes, now, breeze ? wind(now/1000) : 0, !breeze);
@@ -236,8 +277,9 @@ export function attachWave(photo, canvas) {
     schedule();
   }
   function move(event) {
-    const x = event.offsetX / photo.clientWidth;
-    const y = event.offsetY / photo.clientHeight;
+    if (!width) return;
+    const x = event.offsetX / width;
+    const y = event.offsetY / width;
     const time = performance.now();
     if (previous) {
       const dx=x-previous.x, dy=y-previous.y;
@@ -276,6 +318,7 @@ export function attachWave(photo, canvas) {
   schedule();
   return () => {
     cancelAnimationFrame(frame);
+    observer.disconnect();
     for (const [name,fn] of Object.entries(events)) photo.removeEventListener(name,fn);
     motion.removeEventListener("change", schedule);
     document.removeEventListener("visibilitychange", visibility);

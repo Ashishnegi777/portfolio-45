@@ -1,32 +1,32 @@
 import React, { useEffect, useRef } from "react";
 import { previewWind, wind } from "./wind.js";
 
-// Initial position, flight height, size, speed, and focal blur.
+// Position, unprojected width, speed, depth relative to the portrait,
+// and how far the breeze carries each petal toward and away from the lens.
 const flights = [
-  [.06, .28, 30, .052, .35],
-  [.24, .13, 19, .036, .85],
-  [.45, .35, 28, .044, .25],
-  [.67, .17, 37, .053, 0],
-  [.88, .39, 24, .038, .7],
-  [.16, .72, 18, .035, .6],
-  [.37, .84, 48, .074, 1.1],
-  [.61, .70, 21, .041, .35],
-  [.81, .81, 64, .085, 2.4],
-  [.98, .56, 31, .051, .2],
-  [.14, .89, 36, .048, .35],
-  [.74, .30, 27, .037, .45],
-  [.55, .13, 26, .042, .4],
-  [.92, .72, 40, .047, .1],
+  [.06, .28, 30, .052, -.05, .04],
+  [.24, .13, 30, .036, -.49, .14],
+  [.45, .35, 28, .044, -.06, .05],
+  [.67, .17, 35, .053,  .05, .04],
+  [.88, .39, 34, .038, -.38, .11],
+  [.16, .72, 29, .035, -.55, .13],
+  [.37, .84, 34, .074,  .39, .12],
+  [.61, .70, 26, .041, -.17, .12],
+  [.81, .81, 36, .085,  .52, .08],
+  [.98, .56, 31, .051,  .06, .05],
+  [.14, .89, 34, .048, -.07, .06],
+  [.74, .30, 35, .037, -.32, .16],
+  [.55, .13, 28, .042, -.09, .07],
+  [.92, .72, 34, .064,  .30, .26],
 ];
 
 function Petal({ index }) {
-  const [, , size, , blur] = flights[index];
-  const near = size > 40;
+  const [, , size, , depth] = flights[index];
   const curled = index % 3 === 0;
   return (
     <svg viewBox="0 0 100 76" className="wind-leaf" aria-hidden="true"
       style={{ width: `clamp(${size*.61}px, ${size/13}cqw, ${size*1.22}px)`,
-        zIndex: near ? 1 : -2, filter: blur ? `blur(${blur}px)` : undefined }}>
+        zIndex: depth > 0 ? 1 : -2, overflow: "visible" }}>
       <g transform={index % 2 ? "translate(0 76) scale(1 -1)" : undefined}>
         <path fill="url(#petal-blush)" d={curled
           ? "M4 55C29 39 46 5 76 10Q90 12 83 28L94 21C99 53 52 75 4 55Z"
@@ -34,7 +34,7 @@ function Petal({ index }) {
         <path fill="url(#petal-fold)" d={curled
           ? "M4 55C35 62 79 28 94 21C99 53 52 75 4 55Z"
           : "M4 54C46 68 74 31 94 27C106 58 47 81 4 54Z"} />
-        <path fill="none" stroke="#fff5f6" strokeWidth="1.5" opacity=".46"
+        <path fill="none" stroke="#e86870" strokeWidth="1.5" opacity=".46"
           d="M10 53Q48 44 78 27M10 53Q38 40 57 18" />
       </g>
     </svg>
@@ -51,9 +51,10 @@ export default function Breeze() {
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const paths = flights.map(([x,y]) => ({x,y}));
     let clock = 0;
-    let width, travelHeight, top;
+    let width, travelHeight, top, aperture;
     function measure() {
       width = stage.clientWidth;
+      aperture = Math.min(1.22, Math.max(.61, width / 1300)) * 5.8;
       top = width <= 950 ? portrait.offsetTop : 0;
       travelHeight = width <= 950 ? portrait.offsetHeight : stage.clientHeight;
     }
@@ -69,12 +70,19 @@ export default function Breeze() {
       clock += dt;
       const gust = wind(now / 1000);
       leaves.forEach((leaf, i) => {
-        const [, , size, speed] = flights[i];
+        const [, , , speed, depth, range] = flights[i];
         const phase = i * 2.4 + clock * (.54 + speed * 5 + .08 * (i % 3));
+        // Perspective, parallax and defocus share one depth. At the face
+        // (z = 0) the petal's edges and fine veins are fully in focus.
+        const z = depth + range * Math.sin(phase * .76 + i);
+        const scale = 1 / (1 - z);
+        const defocus = Math.max(0, Math.abs(scale - 1) - .09);
+        // The SVG transform also magnifies the filter radius.
+        const blur = Math.round(aperture * defocus / scale * 10) / 10;
         const roll = phase * 1.6 + Math.sin(phase) * .55 + (slow ? 0 : gust * .7);
         // Gusts carry the petals left while gravity keeps them falling.
         const path = paths[i];
-        const travel = dt * speed * 1.55;
+        const travel = dt * speed * 1.55 * scale * (1 - depth);
         path.x -= travel * (.83 + gust * .7 + .21 * Math.cos(phase));
         path.y += travel * (.77 + .24 * Math.sin(phase) + .14 * Math.cos(roll));
         if (path.x < -.09) path.x += 1.18;
@@ -84,10 +92,14 @@ export default function Breeze() {
         const pitch = .99 * Math.sin(roll);
         const clear = width <= 950 ? 1 : Math.min(1, Math.max(0,
           (Math.abs(x-.5)-.35)*18, (.23-y)*14, (y-.71)*14));
-        leaf.style.transform = `translate3d(${x*width}px,${top+y*travelHeight}px,0) translate(-50%,-50%) rotate(${angle}deg) rotateX(${pitch}rad) rotateY(${.45*Math.sin(phase)}rad)`;
-        const face = size > 40 ? Math.min(1, Math.hypot((x-.5)*(width <= 950 ? 3.6 : 6.5), (y-.4)*3.5)) : 1;
-        const fade = Math.max(0, Math.min(1, y*12, (1-y)*12)) * face*face;
-        leaf.style.opacity = fade * (.24 + .76*clear) * (size > 40 ? .78 : .96) * (.94 + .06*Math.cos(roll));
+        if (path.blur !== blur) {
+          leaf.style.filter = blur ? `blur(${blur}px)` : "none";
+          path.blur = blur;
+        }
+        leaf.style.transform = `translate3d(${x*width}px,${top+y*travelHeight}px,0) translate(-50%,-50%) scale(${scale}) rotate(${angle}deg) rotateX(${pitch}rad) rotateY(${.45*Math.sin(phase)}rad)`;
+        const face = z > 0 ? Math.min(1, Math.hypot((x-.5)*(width <= 950 ? 3.6 : 6.5), (y-.4)*3.5)) : 1;
+        const fade = Math.max(0, Math.min(1, y*12, (1-y)*12, (x+.09)*14, (1.09-x)*14)) * face*face;
+        leaf.style.opacity = fade * (.24 + .76*clear) * (.96 - .3*Math.abs(z)) * (.94 + .06*Math.cos(roll));
       });
       frame = requestAnimationFrame(paint);
     }
@@ -112,12 +124,12 @@ export default function Breeze() {
       <svg width="0" height="0" style={{ position: "absolute" }}>
         <defs>
           <linearGradient id="petal-blush" x1="0" y1=".85" x2=".85" y2=".05">
-            <stop stopColor="#986e99" /><stop offset=".48" stopColor="#d4afcc" />
-            <stop offset=".84" stopColor="#f2d7df" /><stop offset="1" stopColor="#d7b4ce" />
+            <stop stopColor="#23040d" /><stop offset=".48" stopColor="#68091f" />
+            <stop offset=".84" stopColor="#b32039" /><stop offset="1" stopColor="#76071f" />
           </linearGradient>
           <linearGradient id="petal-fold" x1=".35" y1="1" x2=".66" y2=".14">
-            <stop stopColor="#946e97" /><stop offset=".56" stopColor="#c198bc" />
-            <stop offset="1" stopColor="#f3dce6" />
+            <stop stopColor="#1b040c" /><stop offset=".56" stopColor="#540418" />
+            <stop offset="1" stopColor="#d64b57" />
           </linearGradient>
         </defs>
       </svg>

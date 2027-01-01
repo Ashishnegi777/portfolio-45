@@ -1,6 +1,6 @@
 import React from "react";
 import Arrow from "./Arrow.jsx";
-import photo from "./about/photo.png";
+import photo from "./about/photo.webp";
 import upper from "./about/upper.svg";
 import lower from "./about/lower.svg";
 import "./about.css";

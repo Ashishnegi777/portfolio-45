@@ -5,7 +5,7 @@ import Breeze from "./Breeze.jsx";
 import FilmGrain from "./FilmGrain.jsx";
 import HeroEntrance from "./HeroEntrance.jsx";
 import FrameLens from "./FrameLens.jsx";
-import portrait from "./portrait.png";
+import portrait from "./portrait.webp";
 import "./style.css";
 import Work from "./Work.jsx";
 import About from "./About.jsx";
@@ -61,6 +61,7 @@ function Portrait() {
     <div className="portrait">
       <img ref={photo} src={portrait} alt="" fetchPriority="high" />
       <canvas ref={layer} aria-hidden="true" />
+      <canvas className="portrait-light" hidden aria-hidden="true" />
       <CornerPixels />
     </div>
   );
@@ -99,8 +100,9 @@ export function PortfolioHero({ destinations = links, intro = true }) {
   return (
     <div className="hero" ref={hero}>
       <FrameLens />
-      {intro && <HeroEntrance />}
+      <HeroEntrance intro={intro} />
       <div className="composition">
+        <canvas className="window-shadow" aria-hidden="true" />
         <Breeze />
         <nav aria-label="Portfolio">
           {Object.entries(destinations).map(([label, href]) => (

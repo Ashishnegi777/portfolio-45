@@ -1,9 +1,9 @@
 import React from "react";
 import Arrow from "./Arrow.jsx";
-import generX from "./projects/generx.png";
-import vedTrust from "./projects/vedtrust.png";
-import astorowala from "./projects/astorowala.png";
-import appelgren from "./projects/appelgren.png";
+import generX from "./projects/generx.webp";
+import vedTrust from "./projects/vedtrust.webp";
+import astorowala from "./projects/astorowala.webp";
+import appelgren from "./projects/appelgren.webp";
 import "./work.css";
 
 const projects = [

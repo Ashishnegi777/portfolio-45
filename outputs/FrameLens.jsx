@@ -23,6 +23,23 @@ function radialMap() {
   return mapURL;
 }
 
+// Crossfade the refracted red channel instead of changing its pixel offset.
+// Keeping the two weights complementary preserves neutral grays in the center.
+export function ambientLens(hero) {
+  const fringe = hero.querySelector('#frame-lens [result="fringe"]');
+  const base = hero.querySelector('#frame-lens [result="base"]');
+  const portrait = hero.querySelector(".portrait");
+  return light => {
+    const mix = .26 + .11 * light;
+    fringe.setAttribute("values", redMatrix(mix));
+    base.setAttribute("values", baseMatrix(1 - mix));
+    portrait.style.filter = light ? `brightness(${1 + light * .021})` : "";
+  };
+}
+
+const redMatrix = weight => `${weight} 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0`;
+const baseMatrix = weight => `${weight} 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0`;
+
 export default function FrameLens() {
   const map = useRef(null);
   const shift = useRef(null);
@@ -39,8 +56,8 @@ export default function FrameLens() {
       <filter id="frame-lens" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
         <feImage ref={map} preserveAspectRatio="none" result="offsets" />
         <feDisplacementMap ref={shift} in="SourceGraphic" in2="offsets" xChannelSelector="R" yChannelSelector="G" />
-        <feColorMatrix values=".26 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="fringe" />
-        <feColorMatrix in="SourceGraphic" values=".74 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0" />
+        <feColorMatrix values={redMatrix(.26)} result="fringe" />
+        <feColorMatrix in="SourceGraphic" values={baseMatrix(.74)} result="base" />
         <feComposite in2="fringe" operator="arithmetic" k2="1" k3="1" />
       </filter>
     </svg>
